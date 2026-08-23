@@ -7,7 +7,7 @@ from io import StringIO
 from datetime import datetime
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
-# --- CONFIGURATION ---
+# --- CONFIGURATION FROM GITHUB SECRETS ---
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
 TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID")
 
@@ -159,6 +159,37 @@ def save_results_to_csv(matches):
     print(f"\n📂 Scan results successfully saved to: {file_path}")
 
 
+def send_telegram_alert(matches):
+    """Sends breakout alerts to Telegram."""
+    if not TELEGRAM_BOT_TOKEN or not TELEGRAM_CHAT_ID:
+        print("Telegram credentials missing in environment. Skipping Telegram alert.")
+        return
+
+    url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage"
+    
+    header = f"🚀 *DYNAMIC BREAKOUT SCANNER ({len(matches)} MATCHES)*\n"
+    header += "--------------------------------------\n"
+    
+    body = ""
+    for m in matches:
+        body += (
+            f"• *{m['stock']}* | Price: ₹{m['price']} | RSI: {m['rsi']}\n"
+            f"  _Vol Surge:_ {m['vol_ratio']}x | _Base Depth:_ {m['drawdown_pct']}%\n"
+            f"  _Consolidation:_ {m['gap_bars']} bars (since {m['past_date']})\n\n"
+        )
+
+    payload = {"chat_id": TELEGRAM_CHAT_ID, "text": header + body, "parse_mode": "Markdown"}
+
+    try:
+        res = requests.post(url, json=payload)
+        if res.status_code == 200:
+            print("Telegram alert sent successfully.")
+        else:
+            print(f"Failed to send Telegram alert: HTTP {res.status_code} - {res.text}")
+    except Exception as e:
+        print(f"Error sending Telegram alert: {e}")
+
+
 def main():
     print("=== EXECUTING AUTOMATED NSE BREAKOUT SCANNER ===")
     tickers = get_active_nse_tickers()
@@ -178,8 +209,12 @@ def main():
     elapsed = round(time.time() - start_time, 2)
     print(f"\nScan completed in {elapsed}s. Found {len(matches)} breakout candidates.")
 
-    # Save to dated CSV file
+    # 1. Save results to dated CSV
     save_results_to_csv(matches)
+
+    # 2. Send Telegram notification if matches are found
+    if matches:
+        send_telegram_alert(matches)
 
 
 if __name__ == "__main__":
