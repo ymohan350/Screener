@@ -161,11 +161,14 @@ def save_results_to_csv(matches):
 
 def send_telegram_alert(matches):
     """Sends breakout alerts to Telegram."""
-    if not TELEGRAM_BOT_TOKEN or not TELEGRAM_CHAT_ID:
-        print("Telegram credentials missing in environment. Skipping Telegram alert.")
+    bot_token = os.getenv("TELEGRAM_BOT_TOKEN")
+    chat_id = os.getenv("TELEGRAM_CHAT_ID")
+
+    if not bot_token or not chat_id:
+        print("❌ Telegram credentials missing in environment. Check GitHub Repository Secrets.")
         return
 
-    url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage"
+    url = f"https://api.telegram.org/bot{bot_token}/sendMessage"
     
     header = f"🚀 *DYNAMIC BREAKOUT SCANNER ({len(matches)} MATCHES)*\n"
     header += "--------------------------------------\n"
@@ -178,17 +181,16 @@ def send_telegram_alert(matches):
             f"  _Consolidation:_ {m['gap_bars']} bars (since {m['past_date']})\n\n"
         )
 
-    payload = {"chat_id": TELEGRAM_CHAT_ID, "text": header + body, "parse_mode": "Markdown"}
+    payload = {"chat_id": chat_id, "text": header + body, "parse_mode": "Markdown"}
 
     try:
-        res = requests.post(url, json=payload)
+        res = requests.post(url, json=payload, timeout=10)
         if res.status_code == 200:
-            print("Telegram alert sent successfully.")
+            print("✅ Telegram alert sent successfully.")
         else:
-            print(f"Failed to send Telegram alert: HTTP {res.status_code} - {res.text}")
+            print(f"❌ Telegram API Error: HTTP {res.status_code} - {res.text}")
     except Exception as e:
-        print(f"Error sending Telegram alert: {e}")
-
+        print(f"❌ Error sending Telegram alert: {e}")
 
 def main():
     print("=== EXECUTING AUTOMATED NSE BREAKOUT SCANNER ===")
