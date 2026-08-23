@@ -4,17 +4,18 @@ import requests
 import pandas as pd
 import yfinance as yf
 from io import StringIO
+from datetime import datetime
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
-# --- CONFIGURATION FROM GITHUB SECRETS ---
+# --- CONFIGURATION ---
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
 TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID")
 
 # --- DYNAMIC STRATEGY CONSTANTS ---
-MIN_GAP_BARS = 40        # ~2 months (catches short IPO bases & flags)
-MAX_GAP_BARS = 504       # ~2 years (catches multi-year cup & handles)
-MAX_BASE_DRAWDOWN = 0.35 # Max 35% drop during consolidation
-MAX_WORKERS = 10         # Concurrent download threads
+MIN_GAP_BARS = 40        # ~2 months
+MAX_GAP_BARS = 504       # ~2 years
+MAX_BASE_DRAWDOWN = 0.35 # Max 35% drawdown during consolidation
+MAX_WORKERS = 10         # Concurrent threads
 
 
 def get_active_nse_tickers():
@@ -35,13 +36,10 @@ def get_active_nse_tickers():
             df['SERIES'] = df['SERIES'].astype(str).str.strip()
             df['SYMBOL'] = df['SYMBOL'].astype(str).str.strip()
             
-            # Filter strictly for standard operating equities (EQ & BE)
             equity_df = df[df['SERIES'].isin(['EQ', 'BE'])].copy()
             tickers = (equity_df['SYMBOL'] + '.NS').tolist()
             print(f"Successfully loaded {len(tickers)} clean equity tickers.")
             return tickers
-        else:
-            print(f"Warning: Failed fetching from NSE (HTTP {response.status_code}). Falling back to default list.")
     except Exception as e:
         print(f"Error fetching ticker list: {e}. Falling back to default list.")
         
@@ -58,28 +56,18 @@ def compute_rsi(df, period=14):
 
 
 def check_strategy_conditions(df):
-    """
-    Evaluates dynamic breakout criteria:
-    1. RSI Today > 70 & Yesterday <= 70.
-    2. Adaptive Trend: Close > SMA(200) [or SMA(50) for IPOs with <200 bars].
-    3. Volume Expansion: Today's Volume > 1.5 * SMA(Volume, 20).
-    4. Past RSI Drop below 70 occurred 40 to 504 bars ago.
-    5. Base Integrity: Max Drawdown in consolidation window <= 35%.
-    """
+    """Evaluates dynamic breakout criteria."""
     if df.empty or len(df) < (MIN_GAP_BARS + 15):
         return False, None
 
-    # Calculate indicators
     df['RSI'] = compute_rsi(df)
     df['Vol_SMA20'] = df['Volume'].rolling(window=20).mean()
 
-    # Adaptive Moving Average for Trend
     if len(df) >= 200:
         df['Trend_MA'] = df['Close'].rolling(window=200).mean()
     else:
         df['Trend_MA'] = df['Close'].rolling(window=50).mean()
 
-    # 1. Today's RSI Crossover above 70
     rsi_today = df['RSI'].iloc[-1]
     rsi_yesterday = df['RSI'].iloc[-2]
     crossed_above_today = (rsi_today > 70) and (rsi_yesterday <= 70)
@@ -87,7 +75,6 @@ def check_strategy_conditions(df):
     if not crossed_above_today:
         return False, None
 
-    # 2 & 3. Adaptive Trend + Institutional Volume Surge
     close_today = df['Close'].iloc[-1]
     trend_ma_today = df['Trend_MA'].iloc[-1]
     vol_today = df['Volume'].iloc[-1]
@@ -99,9 +86,7 @@ def check_strategy_conditions(df):
     if not (has_trend and has_volume_surge):
         return False, None
 
-    # 4. Past RSI Drop Below 70 (Between 40 and 504 trading days ago)
     df['RSI_Cross_Below_70'] = (df['RSI'] < 70) & (df['RSI'].shift(1) >= 70)
-    
     start_lookback = min(len(df) - 2, MAX_GAP_BARS)
     lookback_window = df['RSI_Cross_Below_70'].iloc[-start_lookback : -MIN_GAP_BARS]
 
@@ -112,7 +97,6 @@ def check_strategy_conditions(df):
     last_cross_date = past_cross_dates[-1]
     gap_bars = len(df) - df.index.get_loc(last_cross_date) - 1
 
-    # 5. Base Integrity Check (Drawdown <= 35%)
     base_data = df['Close'].iloc[-gap_bars:]
     base_high = base_data.max()
     base_low = base_data.min()
@@ -156,32 +140,23 @@ def analyze_stock(ticker):
     return None
 
 
-def send_telegram_alert(matches):
-    """Sends breakout alerts to Telegram."""
-    if not TELEGRAM_BOT_TOKEN or not TELEGRAM_CHAT_ID:
-        print("Telegram configuration missing. Displaying output in console.")
-        return
-
-    url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage"
+def save_results_to_csv(matches):
+    """Saves scan results to root directory under 'scan_results' folder."""
+    output_dir = "scan_results"
+    os.makedirs(output_dir, exist_ok=True)
     
-    header = f"🚀 *DYNAMIC BREAKOUT SCANNER ({len(matches)} MATCHES)*\n"
-    header += "--------------------------------------\n"
+    today_str = datetime.now().strftime("%Y-%m-%d")
+    file_path = os.path.join(output_dir, f"breakout_matches_{today_str}.csv")
     
-    body = ""
-    for m in matches:
-        body += (
-            f"• *{m['stock']}* | Price: ₹{m['price']} | RSI: {m['rsi']}\n"
-            f"  _Vol Surge:_ {m['vol_ratio']}x | _Base Depth:_ {m['drawdown_pct']}%\n"
-            f"  _Consolidation:_ {m['gap_bars']} bars (since {m['past_date']})\n\n"
-        )
-
-    payload = {"chat_id": TELEGRAM_CHAT_ID, "text": header + body, "parse_mode": "Markdown"}
-
-    try:
-        requests.post(url, json=payload)
-        print("Telegram alert sent successfully.")
-    except Exception as e:
-        print(f"Error sending Telegram alert: {e}")
+    columns = ["stock", "price", "rsi", "vol_ratio", "gap_bars", "past_date", "drawdown_pct"]
+    
+    if matches:
+        df = pd.DataFrame(matches)[columns]
+    else:
+        df = pd.DataFrame(columns=columns)
+        
+    df.to_csv(file_path, index=False)
+    print(f"\n📂 Scan results successfully saved to: {file_path}")
 
 
 def main():
@@ -203,8 +178,8 @@ def main():
     elapsed = round(time.time() - start_time, 2)
     print(f"\nScan completed in {elapsed}s. Found {len(matches)} breakout candidates.")
 
-    if matches:
-        send_telegram_alert(matches)
+    # Save to dated CSV file
+    save_results_to_csv(matches)
 
 
 if __name__ == "__main__":
